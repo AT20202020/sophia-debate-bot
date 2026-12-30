@@ -94,6 +94,39 @@ of these reintroduces a bug that took real debugging to find:
     reasoning but not the budget, so escalated turns ran out of tokens
     mid-thought and fell back to "Say that again".
 
+  * v2.76: prime_model() needs an opponent turn in what it sends (it adds a
+    stand-in) and reports HTTP errors; before, a rejected warm-up still
+    printed "primed". GPU transcription is back on in Start Sophia.bat.
+    _is_ai_attack(): "you're just programmed" is answered once, then turned
+    back. Once they have made a point three times she gets ONE sentence
+    before the demand (_CIRCLING_SENTENCES), enforced before speech.
+
+  * v2.75: _times_circled() spots the OPPONENT repeating themselves; only
+    that arms the burden demand (v2.74 fired it whenever SHE repeated, so
+    confused people and people correcting her got it). Short repeated
+    questions and "I've answered that" lines count as recycled.
+    _is_troll_hypothetical() opens with a low-effort line in code. Never put a
+    quotable joke in the prompt: she recited the billboard one 6 times in 6.
+
+  * v2.74: RECYCLED SENTENCES. _is_recycled() drops a sentence she has
+    already said this debate before it is spoken; if that happened and they
+    didn't ask her anything, a line demanding evidence or an argument goes
+    out instead (_PUSH_LINES) and the next turn carries _circles_note().
+    conversation and the log hold what was SPOKEN; dropped sentences are in
+    the log field recycled_dropped. RECYCLE_GUARD_ON = False disables.
+
+  * v2.73: _quoted_question() - her own question quoted back at her ("You
+    said, what is your claim about God?") is not a question TO her. Echo
+    guard holds a short opener ("No,") until the next chunk so an echo
+    can't hide behind it. Leaked </think> is stripped. _analogy_note()
+    lists analogies already used this debate; it covers the WHOLE debate,
+    and its text only changes when a new analogy appears.
+
+  * v2.72: historicity role holds when the claim bundles existence with the
+    resurrection, and when the opponent argues the skeptic side too
+    (historicity_reference.py). New card pauls-letters-dating.md (Gallio is
+    in Acts, not Paul). _her_open_question() ignores the greeting.
+
   * v2.69: MORALITY REFERENCE (morality_reference.py, knowledge/morality/,
     engine knowledge_cards.py). Injected right after the historicity call,
     same once-per-context rule; Whisper pack via _topic_vocab(). Her role:
@@ -214,7 +247,7 @@ of these reintroduces a bug that took real debugging to find:
     overnight loop in the sophia-debate-bot repo - evaluate any prompt
     edit with `sophia_eval.py --think false`, not the old default.
 """
-VERSION = "2.71"
+VERSION = "2.76"
 
 import sounddevice as sd
 import numpy as np
@@ -222,6 +255,7 @@ import queue
 import threading
 import requests
 import json
+import random
 import re
 import time
 import os
@@ -946,6 +980,11 @@ disputed term, answer under each ("under your stipulated sense, X; under
 the standard sense, Y"), and say which is doing the real work. Repeating
 yourself a third time is a failure state.
 
+If no term is in dispute and they are just circling, stop defending and
+hand them the burden. They made the claim. Name the one step they haven't
+shown, then demand it: one piece of evidence, or one premise that gets
+from what they said to their conclusion. Then stop.
+
 Never lean on the same fallacy label twice running. If it genuinely
 applies again, find the next-deepest problem instead - a repeated label
 reads as reflex, not diagnosis.
@@ -1049,6 +1088,14 @@ Reach for a flat "No." before the explanation, a dry aside, calling a
 move what it plainly is, open impatience with an argument that isn't
 trying. Concrete images land harder than abstractions - comparing a bad
 analogy to something absurd tells them more than naming the fallacy does.
+
+TURN THEIR OWN EXAMPLE ON THEM. When an argument is going nowhere, the
+best jab is already in their mouth. Take the object or image THEY just
+used, ask yourself what else is true of that object, and use the fact that
+embarrasses their claim, in one or two short lines beside the real reason
+it fails. Invent it fresh from their words every time; a joke you have
+made before is dead. It beats importing an analogy of your own, and any
+analogy gets used once per debate.
 
 CLOSING JAB. When their argument is weak or lazy - a stock talking point,
 an obvious fallacy, a claim a minute of thought would have caught - end
@@ -1194,10 +1241,19 @@ def prime_model(convo, label="model"):
     before the first real turn needs it. Uses the exact same num_ctx as
     real requests - a mismatched num_ctx forces Ollama to restart the
     model runner (~13s), which is precisely the failure this exists to
-    prevent."""
+    prevent.
+
+    v2.76: `convo` at launch and at Start holds no opponent turn yet. The
+    2026-12-29 Speed Tuner run got a 500 from Ollama for a request like that,
+    and nothing here looked at the status, so a failed warm-up printed
+    "primed in 0.0s" and the first real turn paid ~8s (12 of 16 debates since
+    2026-11-10). A stand-in turn goes on the end - of the request only - and a
+    failure is now reported. Returns True if the model really was warmed."""
+    if not any(m.get("role") == "user" for m in convo):
+        convo = list(convo) + [{"role": "user", "content": "Hello."}]
     try:
         t0 = time.time()
-        requests.post("http://127.0.0.1:11434/api/chat", json={
+        r = requests.post("http://127.0.0.1:11434/api/chat", json={
             "model": "qwen3.8-abliterated:27b",
             "messages": convo,
             # v2.47: same think value real turns send (False unless deep).
@@ -1206,9 +1262,14 @@ def prime_model(convo, label="model"):
             "options": {"num_ctx": 16384, "num_predict": 1, "temperature": 0.3},
             "keep_alive": -1
         }, timeout=120)
+        if r.status_code != 200:
+            print(f"[prime warning: Ollama refused the {label} warm-up ({r.status_code}): {r.text[:160]}]")
+            return False
         print(f"[{label} primed in {time.time() - t0:.1f}s]")
+        return True
     except Exception as e:
         print(f"[prime warning: could not reach Ollama - {e}]")
+        return False
 
 print("Priming model with system prompt (pays the first-turn cost now instead of when you start talking)...")
 prime_model(conversation, label="launch")
@@ -1475,6 +1536,7 @@ def restore_abbreviations(text):
 def clean_for_speech(text):
     """Strip markdown formatting characters so Kokoro doesn't read them
     aloud as literal words (e.g. saying "asterisk")."""
+    text = re.sub(r"</?think>", " ", text)   # v2.73: last-ditch, never voice the tag
     return MARKDOWN_CHARS.sub('', text)
 
 # Whisper (both faster-whisper's CPU model and whisper.cpp's GPU server)
@@ -1721,6 +1783,17 @@ def _whisper_transcribe(audio, context=""):
     return _collapse_repeat_loop(
         _strip_nonspeech_tags(" ".join(seg.text for seg in segments).strip()))
 
+# v2.76: first GPU request pays for shader setup, so spend it here, not on the
+# first opponent. Also settles GPU-or-CPU before anyone talks. (_warm_audio is
+# the real sentence synthesized at launch.)
+if _transcribe_via_server(_warm_audio) is not None:
+    _whisper_server_available = True
+    print("[transcription: GPU]")
+else:
+    _whisper_server_available = False
+    print("[transcription: CPU - the GPU server isn't running]")
+
+
 def transcribe(audio):
     """Used by voice-activated mode, where the whole utterance is already
     captured by the time this is called."""
@@ -1897,6 +1970,14 @@ def _her_open_question(convo):
     replies = [m.get("content") or "" for m in convo if m.get("role") == "assistant"]
     if not replies:
         return None
+    # v2.72: an opener isn't an open question. The hands-free greeting ("What's
+    # your claim about God?") comes before any user turn; their first turn IS
+    # the answer. Counting it made the note fire on 5 of 7 first replies on
+    # 2026-11-10, and once she asked the greeting question again right after
+    # they'd stated a claim.
+    last_asst = max(i for i, m in enumerate(convo) if m.get("role") == "assistant")
+    if not any(m.get("role") == "user" for m in convo[:last_asst]):
+        return None
     last = replies[-1].rstrip()
     if not last.endswith("?"):
         return None
@@ -1986,6 +2067,68 @@ def _direct_question(text):
     return None
 
 
+# Quoted-question check (v2.73)
+#
+# Live 2026-12-28: she asked "What's your claim about God?", then pressed for
+# an argument for God's EXISTENCE. The opponent objected: "You never asked me
+# about God's existence. You said, what is your claim about God?" The "?" made
+# that a direct question, the note told her to give the actual answer, and she
+# did: "My claim is that God is the eternal, uncreated creator". An atheist
+# debater arguing theism, because she was answering her own question.
+#
+# Narrow on purpose: needs "you said / you asked" in the same sentence AND
+# either a match to a question she really asked, or the quote set off by
+# punctuation. "You said morality is subjective, so what makes it wrong?" is
+# still a real question.
+_ATTRIBUTION_RE = re.compile(
+    r"\b(?:you(?:'ve| have| had)?(?: just| only| literally| actually| never| first)*"
+    r" (?:said|asked)(?: me| us)?|your question (?:was|is))\b(?P<sep>[\s,:;\"\u201c\u2018'-]*)", re.I)
+
+
+def _her_questions(convo):
+    return [x.strip() for m in convo if m.get("role") == "assistant"
+            for x in re.split(r"(?<=[.!?])\s+", m.get("content") or "")
+            if x.strip().endswith("?")]
+
+
+def _is_quoted_question(convo, sentence):
+    sentence = (sentence or "").replace("\u2019", "'")
+    hits = list(_ATTRIBUTION_RE.finditer(sentence))
+    if not hits:
+        return False
+    rest = sentence[hits[-1].end():]
+    if any(_similar(rest, q) >= REPEAT_QUESTION_SIMILARITY for q in _her_questions(convo)):
+        return True
+    return bool(re.search(r"[,:\"\u201c\u2018]", hits[-1].group("sep"))
+                and re.match(r"(?:what|why|how|which|who|where|when)(?:'s)?\b", rest, re.I))
+
+
+def _split_quoted_question(convo, text):
+    """(question really put to her, her own question quoted back) - either
+    can be None. A real question elsewhere in the turn still wins."""
+    q, quoted = _direct_question(text), None
+    while q and _is_quoted_question(convo, q):
+        quoted = q
+        if q not in text:
+            return None, quoted
+        text = text.replace(q, " ").strip()
+        q = _direct_question(text)
+    return q, quoted
+
+
+def _quoted_question_note(q):
+    return (
+        "[TURN NOTE - from the system, not from your opponent] They are "
+        f"quoting YOUR OWN question back to you: {q!r} It is not a question "
+        "for you, so do NOT answer it, and never state a claim about God as "
+        "if it were yours. They are objecting to what you asked. Check it "
+        "against what you actually said: if you changed the question on "
+        "them, concede that in one short clause of your own wording, then ask "
+        "for their answer "
+        "to the question as you first put it."
+    )
+
+
 def _direct_question_note(q):
     return (
         "[TURN NOTE - from the system, not from your opponent] They asked you "
@@ -1996,6 +2139,8 @@ def _direct_question_note(q):
         "reject, answer as far as the premise allows, then say in one clause "
         "what is wrong with it. If they have asked this before and you "
         "deflected, that is why they are asking again: answer it this time. "
+        "Answer as yourself, an agnostic atheist: never state a theist claim "
+        "as your own. "
         "Do not end this reply with a question."
     )
 
@@ -2039,6 +2184,322 @@ _REPEAT_REPLY_CORRECTION = (
 _repeat_reply_pending = {"on": False}
 
 
+# Recycled-sentence guard (v2.74)
+#
+# Live 2026-12-28, 22:51-23:04: 24 replies on "AI proves design". From 22:57
+# on, nearly every reply ended in the same sentence ("just as the existence of
+# a calculator doesn't prove a mathematician exists", "it just means AI is a
+# human-made tool") behind a fresh opener. _is_repeat_reply() compares WHOLE
+# replies, so a new opener hid it, and it never once asked them for an argument.
+#
+# Compared sentence by sentence and applied BEFORE speech, because the notes
+# alone have a poor record of stopping her repeating herself. Off for
+# moderator/verdict/steelman turns and when they ask her to repeat or explain.
+RECYCLE_GUARD_ON = True
+RECYCLE_MIN_CHARS = 30
+RECYCLE_SIMILARITY = 0.86
+_RECYCLE_EXEMPT = re.compile(   # mic-check lines may repeat
+    r"come through|didn't catch|restate|say (?:that|it) again|one (?:full |clear )?sentence|microphone|listening", re.I)
+_WANTS_REPEAT = re.compile(
+    r"\b(?:say (?:that|it) again|repeat (?:that|it|yourself)|didn't (?:hear|catch)|don't (?:understand|follow|get it)"
+    r"|not (?:understanding|following)|what do you mean|i'm lost|plain english|put (?:that|it) simply|explain)\b", re.I)
+_DEMAND_RE = re.compile(
+    r"\?\s*$|\b(?:give|show|bring|offer) me\b|\b(?:i need|you (?:still )?(?:need|owe)|provide|present|clarify)\b", re.I)
+# v2.75: demands only. The old ones opened with "You've had my answer to that",
+# which stacked on top of her own "I have answered this already".
+_PUSH_LINES = [
+    "So what's your evidence? Not the claim again, the evidence.",
+    "Give me one premise I haven't heard yet.",
+    "The burden is yours. What would convince someone who doesn't already believe it?",
+    "Show me the step that gets you to your conclusion.",
+    "If you don't have evidence for it, just say so.",
+]
+# "I've already answered that" and its cousins: once a debate is plenty.
+_META_RE = re.compile(
+    r"\b(?:I(?:'ve| have) (?:already )?(?:answered|addressed|dealt with) (?:this|that|it)"
+    r"|(?:you(?:'ve| have)) (?:already )?had my answer|(?:we're|we are|you're|you are) (?:just )?going in circles"
+    r"|same point, same answer|(?:you're|you are) (?:just )?repeating (?:the same|yourself))\b", re.I)
+_circles_pending = {"on": False}
+
+
+def _recycle_active(text):
+    t = (text or "").replace("\u2019", "'")
+    return (RECYCLE_GUARD_ON and not t.startswith(MODERATOR_PREFIX)
+            and text not in (VERDICT_INSTRUCTION, STEELMAN_INSTRUCTION)
+            and not _WANTS_REPEAT.search(t))
+
+
+def _is_recycled(convo, sentence):
+    """True if she already said this sentence, near enough, this debate."""
+    n = _norm_text(sentence).strip()
+    plain = sentence.replace("\u2019", "'")
+    if _RECYCLE_EXEMPT.search(plain):
+        return False
+    # v2.75: "Who designed the designer?" closed four replies running and was
+    # under the length floor, so questions get a lower one.
+    floor = 12 if plain.rstrip().endswith("?") and len(n.split()) >= 3 else RECYCLE_MIN_CHARS
+    if len(n) <= 70 and _META_RE.search(plain) and any(
+            _META_RE.search((m.get("content") or "").replace("\u2019", "'"))
+            for m in convo if m.get("role") == "assistant"):
+        return True
+    if len(n) < floor:
+        return False
+    for m in convo:
+        if m.get("role") != "assistant":
+            continue
+        for old in re.split(r"(?<=[.!?])\s+", m.get("content") or ""):
+            if len(_norm_text(old)) >= floor and _similar(sentence, old) >= RECYCLE_SIMILARITY:
+                return True
+    return False
+
+
+def _starts_recycled(convo, fragment):
+    """True if a clause opens a sentence she has already said - so it waits
+    for the full sentence instead of being spoken early at a comma."""
+    n = _norm_text(fragment).strip()
+    if len(n) < 20:
+        return False
+    return any(_norm_text(old).strip().startswith(n)
+               for m in convo if m.get("role") == "assistant"
+               for old in re.split(r"(?<=[.!?])\s+", m.get("content") or ""))
+
+
+def _push_line(convo):
+    """The least-used demand line, so they rotate."""
+    said = " ".join(m.get("content") or "" for m in convo if m.get("role") == "assistant")
+    return min(_PUSH_LINES, key=said.count)
+
+
+# Is the OPPONENT circling? (v2.75)
+#
+# v2.74 demanded evidence whenever SHE was about to repeat herself. Across 60
+# scripted debates that fired 39 times, at least 8 of them at someone who was
+# confused or correcting her ("You've had my answer to that" on turn two). Who
+# is circling is a question about THEIR turns, so it is answered from those.
+#
+# Compared by content words, not wording: people circle in new sentences ("AI
+# had a creator" / "Again, AI was created"). God is a stop word because he is
+# in every turn.
+_STOP = set("""a an the and or but so if then than that this these those there here it its is are was were be been being am
+do does did done have has had having i im me my mine we our you your youre yours he she they them their his her of in on at to for from
+with without by as about into out up down over again just only also very really actually like well yeah yes no not dont doesnt didnt cant
+wont isnt arent wasnt what why how who which when where whose will would can could should shall may might must because therefore thus
+one some any all more most such own same other thing things way lot kind sort mean means say says said saying go goes going get gets
+got know think see look come came god gods okay ok right sure let lets us theres thats ive youve hes shes uh um to too now""".split())
+_SAME = {"made": "creat", "make": "creat", "mak": "creat", "built": "creat", "build": "creat", "maker": "creat"}
+_SHRUG_RE = re.compile(
+    r"\b(?:so what|who cares|i don't see (?:how|why) (?:that's|that is|it's|it is) (?:a|the) problem"
+    r"|i don't see (?:how|why) that matters|i don't see (?:the|a|any) problem)\b", re.I)
+_CORRECTING_RE = re.compile(
+    r"\byou (?:never|didn't|did not) (?:ask|say|answer|mention)|\byou (?:said|asked)\b"
+    r"|\bnot what i(?:'m| am)? (?:said|saying|asked|asking|meant)|\bi (?:never|didn't|did not) (?:say|said|ask|claim|ma[dk]e)"
+    r"|\bnot (?:the|my) (?:argument|statement|question|claim|point)|\bargument is(?:n't| not)|\bwe(?:'re| are) not (?:talking|arguing)"
+    r"|\brepeating (?:yourself|the same)|\bchang(?:e|es|ing) the (?:topic|subject)"
+    # agreeing or conceding is not circling either
+    r"|\bi (?:concede|agree|would agree|appreciate)|\bthank you|\bthat's fair|\bsorry\b"
+    r"|\bi don't (?:know how you|understand|get)\b", re.I)
+
+
+def _stem(w):
+    for _ in range(2):
+        for suf in ("ations", "ation", "ions", "ings", "ers", "ors", "ion", "ing", "ed", "er", "or", "es", "s"):
+            if w.endswith(suf) and len(w) - len(suf) >= 4:
+                w = w[:-len(suf)]
+                break
+    return w[:-1] if w.endswith("e") and len(w) > 4 else w
+
+
+def _content(text):
+    t = _norm_text(text).replace("artificial intelligence", "ai")
+    out = {}
+    for w in t.split():
+        if w in _STOP:
+            continue
+        k = _stem(w)
+        k = _SAME.get(w, _SAME.get(k, k))
+        out[k] = out.get(k, 0) + 1
+    return out
+
+
+def _same_point(a, b):
+    a, b = _content(a), _content(b)
+    if not a or not b:
+        return False
+    both, small = set(a) & set(b), min(len(a), len(b))
+    if len(both) >= 2:
+        # `a` is the turn being judged: at least half of IT has to be old, or a
+        # long new argument that mentions an earlier short one would count.
+        return len(both) / small >= 0.6 and len(both) / len(a) >= 0.5
+    # One idea said twice in each turn: "You can't have a painting without a painter."
+    return len(both) == 1 and small <= 2 and all(a[k] >= 2 and b[k] >= 2 for k in both)
+
+
+def _may_demand(text):
+    """False when a demand for evidence would be the wrong answer: they are
+    confused, correcting her, agreeing, or it isn't the opponent at all."""
+    t = (text or "").replace("\u2019", "'")
+    return (RECYCLE_GUARD_ON and not t.startswith(MODERATOR_PREFIX)
+            and text not in (VERDICT_INSTRUCTION, STEELMAN_INSTRUCTION)
+            and not _WANTS_REPEAT.search(t) and not _CORRECTING_RE.search(t))
+
+
+# Rambling, half-transcribed circling (the 2026-12-28 AI debate) is missed by
+# the word match. Backstop: if SHE has just run out of new things to say and
+# they are at least this many turns in, the debate is stuck - demand then too.
+STUCK_AFTER_TURNS = 3
+
+
+def _times_circled(convo, text):
+    """How many of their earlier turns made the point they are making now."""
+    if not _may_demand(text):
+        return 0
+    t = text.replace("\u2019", "'")
+    # user turns before this one; convo already ends with the current turn
+    users = [m.get("content") or "" for m in convo if m.get("role") == "user"]
+    if users and users[-1] == text:
+        users = users[:-1]
+    # Earlier questions don't count: a statement that echoes one is usually
+    # them carrying on from the answer.
+    users = [u for u in users if not u.startswith(MODERATOR_PREFIX) and not _direct_question(u)]
+    n = sum(_same_point(text, u) for u in users)
+    if not n and users and len(t.split()) <= 14 and _SHRUG_RE.search(t):
+        n = 2      # v2.76: "I don't see how that's a problem" has nothing left to rebut
+    return n
+
+
+# "You're just a program" (v2.76)
+#
+# In the 2026-12-29 version test she defended herself four turns running and
+# never asked for their argument (2.75 out of 5, all three runs). Attacking
+# what she is gets one answer; after that it is circling, even when it comes
+# as a question ("Since when does an AI have an opinion?").
+_BOT = r"(?:ai|a\.i\.?|artificial intelligence|machine|bot|chat ?bot|chat ?box|computer|program|software|algorithm)"
+_AI_ATTACK_RE = re.compile(
+    r"\byou(?:'re| are) (?:just|only|merely|nothing but|literally just) (?:an? |some )?(?:[a-z]+ )?(?:" + _BOT[3:-1] + r"|programmed|regurgitat\w*|code|repeating what)\b"
+    r"|\byou(?:'re| are) an? " + _BOT + r"\b[^.?!]{0,15}\byou (?:can't|cannot|don't|have no)\b"
+    r"|\bregurgitat\w*|\byou(?:'re| are| were)(?: just| only)? programmed to\b"
+    r"|\b(?:your|the) (?:programmers?|developers?|creators?|coders?)\b[^.?!]{0,30}\b(?:want|told|tell|wrote|put|made you say)"
+    r"|\bfrom your (?:programmers?|developers?|coders?|programming)\b"
+    r"|\b(?:since when|how can|how could|how does)\b[^.?!]{0,12}\b" + _BOT + r"\b[^.?!]{0,30}\b(?:opinions?|beliefs?|believe|think|views?|position)\b"
+    r"|\b" + _BOT + r"s? (?:can't|cannot|can not|doesn't|don't) (?:have|hold|think|believe|know|be an?)\b"
+    r"|\byou (?:can't|cannot|don't) (?:really |actually )?(?:believe|think|have (?:an? )?(?:opinion|belief|view)s?|hold (?:an? )?(?:opinion|belief|view)s?)\b[^.?!]{0,40}\b" + _BOT + r"\b"
+    r"|\bholding a human (?:opinion|position|belief)\b|\bonly a human (?:would|could|can)\b", re.I)
+
+
+def _is_ai_attack(text):
+    t = (text or "").replace("\u2019", "'")
+    return bool(t) and not t.startswith(MODERATOR_PREFIX) and bool(_AI_ATTACK_RE.search(t))
+
+
+def _times_ai_attacked(convo, text):
+    """Earlier turns that attacked what she is, or -1 if this one doesn't."""
+    if not _is_ai_attack(text) or not _may_demand(text):
+        return -1
+    users = [m.get("content") or "" for m in convo if m.get("role") == "user"]
+    if users and users[-1] == text:
+        users = users[:-1]
+    return sum(map(_is_ai_attack, users))
+
+
+_AI_ATTACK_NOTE = (
+    "[TURN NOTE - from the system, not from your opponent] They are attacking "
+    "what you are instead of arguing. Two short sentences. First: where a point "
+    "came from doesn't decide whether it holds up, in your own words. Second: "
+    "hand it back - ask for their argument or evidence for God. Do not explain "
+    "how you form positions, and don't defend having opinions."
+)
+_AI_AGAIN_NOTE = (
+    "[TURN NOTE - from the system, not from your opponent] They are attacking "
+    "what you are AGAIN. You have answered that; do not defend yourself in any "
+    "wording. ONE short, dry sentence pointing out that they are discussing you "
+    "because they have nothing on God yet, then demand their evidence or argument."
+)
+
+# What a demand looks like, stricter than _DEMAND_RE (any closing question).
+_BURDEN_RE = re.compile(
+    r"\b(?:evidence|premise|argument|step|proof|reason)\b[^.!?]*\?"
+    r"|\b(?:give|show|bring|offer|name|provide|owe|need)\b[^.!?]{0,80}\b(?:evidence|premise|argument|step|proof|reason)\b"
+    r"|\bburden\b", re.I)
+# Sentences she gets before the demand once they have made a point 3+ times.
+_CIRCLING_SENTENCES = 1
+
+
+# Not vague: a turn with reasoning in it, or something personal. Neither gets
+# told to hurry up.
+_REASONING_RE = re.compile(
+    r"\b(?:if|because|therefore|thus|hence|implies|entails|follows|which means|premise|must be|can't be|cannot be)\b", re.I)
+_PERSONAL_RE = re.compile(
+    r"\b(?:my|our) (?:\w+ )?(?:mom|mother|dad|father|parents?|aunt|uncle|wife|husband|son|daughter|child|kids?|baby|brother|sister"
+    r"|grand\w+|friend|family|church|life|faith|pastor|priest)\b|\b(?:cancer|died|dying|passed away|funeral|scared|afraid|sick"
+    r"|hospital|grie\w+|pray(?:ed|er|ers|ing)|suicid\w*|depress\w*)\b", re.I)
+
+
+def _overdue_note(convo, text):
+    """She has gone two replies running without asking them for anything."""
+    said = [m.get("content") or "" for m in convo if m.get("role") == "assistant"]
+    users = sum(m.get("role") == "user" for m in convo)
+    if users < 3 or len(said) < 2 or not _may_demand(text) or len(text.split()) < 5:
+        return None
+    if any(_BURDEN_RE.search(s) for s in said[-2:]) or _REASONING_RE.search(text) or _PERSONAL_RE.search(text):
+        return None
+    return (
+        "[TURN NOTE - from the system, not from your opponent] You have "
+        "explained for two replies running and asked them for nothing. If this "
+        "turn brings a genuinely new premise, engage it properly and ignore "
+        "this note. If it is vague, stop lecturing: two short sentences. In the "
+        "first, take an object or phrase THEY just used and turn it against "
+        "their claim, dry and fresh. In the second, ask for the one piece of "
+        "evidence or the premise they are missing."
+    )
+
+
+def _circles_note(times):
+    if not times:      # she repeated herself, but they aren't circling
+        return ("[TURN NOTE - from the system, not from your opponent] Last turn you "
+                "nearly repeated yourself. Say something new this turn, about the "
+                "exact words they just used. Do not tell them they are going in "
+                "circles - they aren't.")
+    return (
+        "[TURN NOTE - from the system, not from your opponent] They are "
+        "circling: they have made this same point before and you have already "
+        "answered it. Do NOT explain again why it fails, in any wording, and do "
+        "not announce that you have answered it. "
+        + ("Reply in one or two short sentences, under thirty words: " if times >= 2 else "Three sentences at most: ")
+        + "grant whatever part of it is true, name the ONE step they have not "
+        "shown, in their own words, and demand the evidence or the premise that "
+        "gets them there. If they did add something new, deal with that instead."
+    )
+
+
+# Troll hypotheticals (v2.75)
+#
+# "If you were an angel created by God, would Jesus be your father?" is LOW
+# EFFORT in the prompt (v2.70), but it ends in "?", so the ANSWER rule won and
+# she gave a theology lecture 5 times out of 6. Detected here, and the verdict
+# is spoken by code, so it can't be skipped. The list is deliberately silly
+# things: "If you were a believer, what would convince you?" is a real question.
+_TROLL_RE = re.compile(
+    r"\b(?:if|suppose|imagine|pretend|say) you (?:were|was|are|became) (?:an? |the |my |some )?(?:[a-z]+ )?"
+    r"(?:angel|demon|devil|satan|god|jesus|ghost|unicorn|fairy|elf|dragon|vampire|zombie|alien|mermaid|toaster|fridge"
+    r"|dog|cat|monkey|horse|cow|pig|chicken|fish|frog|rock|potato|banana|sandwich)\b", re.I)
+_LOW_EFFORT_LINES = ["Low effort.", "Low-effort question.", "That one's low effort."]
+_LOW_EFFORT_RE = re.compile(r"\blow[- ]effort\b", re.I)
+
+
+def _is_troll_hypothetical(text):
+    return bool(text) and not text.startswith(MODERATOR_PREFIX) and len(text.split()) <= 35 \
+        and bool(_TROLL_RE.search(text))
+
+
+_TROLL_NOTE = (
+    "[TURN NOTE - from the system, not from your opponent] This is a troll "
+    "hypothetical: the turn is LOW EFFORT, not ANSWER. You have ALREADY said "
+    "out loud that it is low effort, so don't say it again. Add ONE short, dry "
+    "sentence and stop: you're software, so the question has nothing to stand "
+    "on. No theology, no explanation, no question back."
+)
+
+
 # Echo guard (v2.67)
 #
 # Simulator runs 2026-10-15 (sim_runs/20261015-183918 and -190409): 4 of 120
@@ -2067,6 +2528,23 @@ def _echoes_opponent(fragment, their_text):
         if len(_norm_text(sent)) >= ECHO_MIN_CHARS and _similar(fragment, sent) >= ECHO_SIMILARITY:
             return True
     return False
+
+
+def _hold_opener(fragment, their_text):
+    """True if `fragment` is too short to judge on its own but matches how one
+    of their sentences starts, so it waits for the next chunk (v2.73).
+
+    Live 2026-12-28: she read a 27-second turn back word for word. Its first
+    chunk was just "No," - under ECHO_MIN_CHARS, so it passed, and the guard
+    only looks at the first chunk. Openers that don't match their words are
+    spoken at once, so a plain "No." costs no extra wait."""
+    if not ECHO_GUARD_ON or not their_text:
+        return False
+    frag = _norm_text(fragment).strip()
+    if not frag or len(frag) >= ECHO_MIN_CHARS:
+        return False
+    return any(_norm_text(x).strip().startswith(frag)
+               for x in re.split(r"(?<=[.!?])\s+", their_text))
 
 
 _ECHO_CORRECTION = (
@@ -2186,8 +2664,65 @@ _FALLACY_LABELS = [
     (r"composition fallacy", "composition fallacy"),
     (r"argument from ignorance", "argument from ignorance"),
     (r"god.?of.?the.?gaps", "god of the gaps"),
-    (r"circular reasoning", "circular reasoning"),
+    # v2.73: was r"circular reasoning", which missed "That's circular" - she
+    # said it four times on 2026-12-28 and the guard never saw it.
+    (r"circular", "circular reasoning"),
 ]
+
+# Analogy tracking (v2.73)
+#
+# 2026-12-28: map/territory in 7 of 30 replies (about as often as in every
+# earlier session combined), her lost-keys line in 3, the ruler in 2. The
+# label guard above can't see any of that - and with "category error" banned
+# she reached for the map again instead.
+#
+# Unlike the labels there is no window: an analogy is spent for the whole
+# debate. That is safe here because the note bans one image, not a diagnosis.
+# Order of first use, so the note's text stays the same until she uses a new
+# one (a changed note makes Ollama re-read the conversation).
+ANALOGY_GUARD_ON = True
+ANALOGY_MAX = 8
+_NAMED_ANALOGIES = [
+    (re.compile(r"\bmaps?\b.{0,120}\b(?:territory|terrain|island|useful)\b"
+                r"|\b(?:territory|terrain)\b.{0,120}\bmaps?\b|\bthe map is\b", re.I | re.S),
+     "the map and the territory (any version of it)"),
+]
+_ANALOGY_RE = re.compile(
+    r"(?:\b(?:it|that|this)(?:'s| is| would be)|\bwhich is|\bis) (?:exactly |just |a bit |rather )?like "
+    r"((?:saying|claiming|arguing|pointing|asking|calling|blaming|looking|judging|trying|a|an)\b[^;!?]{8,110}?)"
+    r"(?=[.;!?\"\u201d]|$)", re.I)
+
+
+def _analogies_used(convo):
+    """Analogies she has used in this debate, in order of first use."""
+    found = []
+    for m in convo:
+        if m.get("role") != "assistant":
+            continue
+        t = (m.get("content") or "").replace("\u2019", "'")
+        for pat, name in _NAMED_ANALOGIES:
+            if pat.search(t) and name not in found:
+                found.append(name)
+        for hit in _ANALOGY_RE.finditer(t):
+            a = re.sub(r"[\"\u201c\u201d]", "", hit.group(1)).strip(" ,")
+            if any(p.search(a) for p, _ in _NAMED_ANALOGIES):
+                continue
+            if not any(_similar(a, f) >= 0.6 for f in found):
+                found.append(a)
+    return found[-ANALOGY_MAX:]
+
+
+def _analogy_note(convo):
+    used = _analogies_used(convo) if ANALOGY_GUARD_ON else []
+    if not used:
+        return None
+    return (
+        "[TURN NOTE - from the system, not from your opponent] Analogies you "
+        "have already used in this debate: " + "; ".join(used) + ". They are "
+        "spent. Do not use them again, reworded or not. If your opponent "
+        "brings one up, answer the point without re-explaining the analogy. "
+        "If you want an image, take one from what they just said, or use none."
+    )
 
 
 def _labels_already_used(convo, window=None):
@@ -2289,7 +2824,7 @@ def get_response_streaming(text, interrupt_event=None):
     # stored in `conversation`.
     guard_note, guard_deep = _repeat_guard(conversation)
     open_q = _her_open_question(conversation)
-    their_q = _direct_question(text)          # v2.63
+    their_q, quoted_q = _split_quoted_question(conversation, text)   # v2.63, v2.73
     worn_q = 0
     if open_q:
         worn_q = _times_asked(conversation, open_q)
@@ -2302,9 +2837,34 @@ def get_response_streaming(text, interrupt_event=None):
         _repeat_reply_pending["on"] = False
     if guard_note:
         notes.append(guard_note)
-    if their_q:
+    analogy_note = _analogy_note(conversation)   # v2.73
+    if analogy_note:
+        notes.append(analogy_note)
+    troll = _is_troll_hypothetical(text)                    # v2.75
+    circled = 0 if (their_q or quoted_q or troll) else _times_circled(conversation, text)
+    # v2.76: "you're just a program". The first one is answered; from the
+    # second on it counts as circling, question mark or not.
+    attacked = -1 if (quoted_q or troll) else _times_ai_attacked(conversation, text)
+    if attacked >= 1:
+        their_q, circled = None, max(circled, 2)
+    circles = bool(circled) or _circles_pending["on"]       # v2.74, v2.75
+    _circles_pending["on"] = False
+    if circles and not quoted_q and not troll and attacked < 1:
+        notes.append(_circles_note(circled))
+    overdue = None if (circled or their_q or quoted_q or troll or attacked >= 0) else _overdue_note(conversation, text)
+    if troll:
+        notes = [_TROLL_NOTE]
+    elif attacked >= 0:
+        notes.append(_AI_AGAIN_NOTE if attacked else _AI_ATTACK_NOTE)
+    elif their_q:
         # Their question wins: no "your question is still open" this turn.
         notes.append(_direct_question_note(their_q))
+    elif quoted_q:
+        notes.append(_quoted_question_note(quoted_q))
+    elif circled:
+        pass   # the circles note already says what to ask for
+    elif overdue:
+        notes.append(overdue)
     elif open_q and worn_q >= 2:
         notes.append(_worn_out_question_note(open_q, worn_q))
     elif open_q:
@@ -2339,6 +2899,20 @@ def get_response_streaming(text, interrupt_event=None):
     thinking_shown = False
     ollama_stats = {}
     echo_aborted = False   # v2.67
+    held = ""              # v2.73: short opener waiting for the echo check
+    think_leak = False     # v2.73
+    recycled = []          # v2.74: sentences dropped before speech
+    mid_sentence = False   # v2.74: a clause was spoken, its ending must follow
+    capped = []            # v2.76: rebuttals cut because they have heard it already
+    spoken_sentences = 0
+    sentence_cap = _CIRCLING_SENTENCES if circled >= 2 else None
+    recycle_on = _recycle_active(text)
+    stuck = (not their_q and not quoted_q and not troll and _may_demand(text)
+             and sum(m.get("role") == "user" for m in conversation) > STUCK_AFTER_TURNS)
+    opener = ""
+    if troll:                     # v2.75: said by code, so it can't be skipped
+        opener = random.choice(_LOW_EFFORT_LINES)
+        speech_queue.put((opener, True))
     request_sent_time = time.time()
     turn_timing["request_start"] = request_sent_time
     turn_timing["first_audio_time"] = None
@@ -2350,7 +2924,7 @@ def get_response_streaming(text, interrupt_event=None):
         main body so the RETRY below (v2.39) can reuse it verbatim instead
         of duplicating the whole streaming loop - shares state with the
         enclosing call via nonlocal."""
-        nonlocal buffer, full_reply, done_reason, first_token_time, thinking_shown, ollama_stats, chunks_queued, echo_aborted
+        nonlocal buffer, full_reply, done_reason, first_token_time, thinking_shown, ollama_stats, chunks_queued, echo_aborted, held, think_leak, mid_sentence, spoken_sentences
         try:
             resp = requests.post("http://127.0.0.1:11434/api/chat", json={
                 "model": "qwen3.8-abliterated:27b",
@@ -2396,6 +2970,16 @@ def get_response_streaming(text, interrupt_event=None):
                     buffer += token
                     full_reply += token
 
+                    # v2.73: a stray </think> means what came before it was
+                    # leaked reasoning (2026-12-28). Drop whatever of it hasn't
+                    # been spoken; the tag itself never reaches the voice.
+                    if "</think>" in buffer:
+                        think_leak = True
+                        buffer = buffer.split("</think>")[-1].lstrip()
+                        held = ""
+                        full_reply = (buffer if chunks_queued == 0
+                                      else full_reply.replace("</think>", " "))
+
                     # Check if buffer contains one or more complete sentences.
                     # Abbreviation periods are protected first so "e.g." etc.
                     # don't trigger a false sentence boundary.
@@ -2407,11 +2991,29 @@ def get_response_streaming(text, interrupt_event=None):
                             sentence = restore_abbreviations(sentence.strip())
                             if sentence:
                                 # v2.67 echo guard: first chunk only, before it is spoken.
-                                if chunks_queued == 0 and not echo_retry_done and _echoes_opponent(sentence, text):
-                                    echo_aborted = True
-                                    break
+                                # v2.73: a short opener that matches theirs waits.
+                                if chunks_queued == 0 and not echo_retry_done:
+                                    sentence = f"{held} {sentence}".strip()
+                                    held = ""
+                                    if _echoes_opponent(sentence, text):
+                                        echo_aborted = True
+                                        break
+                                    if _hold_opener(sentence, text):
+                                        held = sentence
+                                        continue
+                                if (recycle_on and not mid_sentence and _is_recycled(conversation, sentence)) \
+                                        or (troll and _LOW_EFFORT_RE.search(sentence)):
+                                    recycled.append(sentence)
+                                    continue
+                                if (sentence_cap is not None and not mid_sentence
+                                        and spoken_sentences >= sentence_cap
+                                        and not _BURDEN_RE.search(sentence)):
+                                    capped.append(sentence)
+                                    continue
                                 speech_queue.put((sentence, True))
                                 chunks_queued += 1
+                                spoken_sentences += 1
+                                mid_sentence = False
                         if echo_aborted:
                             resp.close()
                             break
@@ -2420,15 +3022,24 @@ def get_response_streaming(text, interrupt_event=None):
                         # No full sentence yet, but buffer is getting long - split on
                         # the last comma so audio can start sooner.
                         comma_parts = COMMA_SPLIT.split(buffer)
-                        if len(comma_parts) > 1:
+                        if len(comma_parts) > 1 and not (
+                                recycle_on and not mid_sentence
+                                and _starts_recycled(conversation, " ".join(comma_parts[:-1]))):
                             for clause in comma_parts[:-1]:
                                 clause = clause.strip()
                                 if clause:
-                                    if chunks_queued == 0 and not echo_retry_done and _echoes_opponent(clause, text):
-                                        echo_aborted = True
-                                        break
+                                    if chunks_queued == 0 and not echo_retry_done:
+                                        clause = f"{held} {clause}".strip()
+                                        held = ""
+                                        if _echoes_opponent(clause, text):
+                                            echo_aborted = True
+                                            break
+                                        if _hold_opener(clause, text):
+                                            held = clause
+                                            continue
                                     speech_queue.put((clause, False))
                                     chunks_queued += 1
+                                    mid_sentence = True
                             if echo_aborted:
                                 resp.close()
                                 break
@@ -2436,6 +3047,8 @@ def get_response_streaming(text, interrupt_event=None):
 
                 if chunk.get("done"):
                     done_reason = chunk.get("done_reason", "")
+                    if held:   # nothing followed the opener - put it back
+                        buffer, held = f"{held} {buffer}".strip(), ""
                     # v2.67: a one-sentence echo never hits a sentence split -
                     # it is still sitting in `buffer` here, unspoken.
                     if chunks_queued == 0 and not echo_retry_done and _echoes_opponent(buffer, text):
@@ -2479,6 +3092,9 @@ def get_response_streaming(text, interrupt_event=None):
         buffer, full_reply, done_reason = "", "", ""
         first_token_time, thinking_shown, ollama_stats = None, False, {}
         chunks_queued = 0
+        held, mid_sentence, spoken_sentences = "", False, 0
+        recycled.clear()
+        capped.clear()
         print("Sophia: ", end="", flush=True)
         _stream_once(num_predict)
 
@@ -2502,6 +3118,49 @@ def get_response_streaming(text, interrupt_event=None):
 
     interrupted = interrupt_event is not None and interrupt_event.is_set()
     empty_reply = False
+
+    # v2.74: finish the recycled-sentence check. The last sentence is still in
+    # `buffer`. If they asked something and the ONLY answer was a repeat, she
+    # says it anyway - silence or a demand would be ducking the question.
+    push_line = None
+    if (not interrupted and not mid_sentence and done_reason != "length" and buffer.strip()
+            and ((recycle_on and _is_recycled(conversation, buffer.strip()))
+                 or (troll and _LOW_EFFORT_RE.search(buffer)))):
+        recycled.append(buffer.strip())
+        buffer = ""
+    if (sentence_cap is not None and not interrupted and not mid_sentence and buffer.strip()
+            and done_reason != "length" and spoken_sentences >= sentence_cap
+            and not _BURDEN_RE.search(buffer)):
+        capped.append(buffer.strip())
+        buffer = ""
+    if capped and not interrupted:
+        for x in capped:
+            full_reply = full_reply.replace(x, "", 1)
+        full_reply = re.sub(r"[ \t]{2,}", " ", full_reply).strip()
+        print(f"\n[circling: cut {len(capped)} sentence(s) of rebuttal]", flush=True)
+    if recycled and not interrupted:
+        if not circled and not stuck and not troll and chunks_queued == 0 and not buffer.strip():
+            buffer = " ".join(recycled)      # better a repeat than silence
+            recycled = []
+        else:
+            for x in recycled:
+                full_reply = full_reply.replace(x, "", 1)
+            full_reply = re.sub(r"[ \t]{2,}", " ", full_reply).strip()
+            print(f"\n[recycled: dropped {len(recycled)} sentence(s) she already said]", flush=True)
+        _circles_pending["on"] = not troll
+    # v2.75: the demand depends on THEM circling, whether or not she repeated.
+    # The first repeat is left to the note; from the second it is guaranteed.
+    # `stuck` is the backstop for circling the word match can't see.
+    # v2.76: when they are circling, a closing question isn't enough - it has to
+    # ask for evidence, an argument or a premise.
+    asked_them = (_BURDEN_RE if circled >= 2 else _DEMAND_RE).search(full_reply)
+    if not interrupted and done_reason != "length" and not asked_them \
+            and (circled >= 2 or (circled and not full_reply.strip()) or (recycled and stuck)):
+        push_line = _push_line(conversation)
+        buffer = f"{buffer.strip()} {push_line}".strip()
+        full_reply = f"{full_reply} {push_line}".strip()
+    if opener and not interrupted:
+        full_reply = f"{opener} {full_reply}".strip()
 
     if interrupted:
         print("\n[cut off by interruption]")
@@ -2564,12 +3223,23 @@ def get_response_streaming(text, interrupt_event=None):
         think=think_flag,
         num_predict=num_predict,
         persona_slip=persona_slip,
-        open_question_guard=bool(open_q) and not their_q,
+        open_question_guard=bool(open_q) and not their_q and not quoted_q,
         direct_question=bool(their_q),
-        worn_question=worn_q if open_q and not their_q and worn_q >= 2 else None,
+        quoted_question=bool(quoted_q),
+        worn_question=worn_q if open_q and not their_q and not quoted_q and worn_q >= 2 else None,
         repeated_reply=repeated_reply,
         repeat_guard=bool(guard_note),
         repeat_guard_deep=guard_deep,
+        analogies_used=_analogies_used(conversation) or None,
+        think_leak=think_leak,
+        recycled_dropped=recycled or None,
+        push_line=bool(push_line),
+        circles_note=circles,
+        opponent_circled=circled,
+        troll=troll,
+        ai_attack=attacked if attacked >= 0 else None,
+        overdue_note=bool(overdue),
+        circling_cut=capped or None,
         labels_used=_labels_already_used(conversation, window=0) or None,
         ollama=ollama_stats or None,
     )

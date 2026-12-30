@@ -3,6 +3,200 @@
 Full version history. Extracted from the `debate_voice.py` module docstring in v2.20,
 where it had grown to 396 lines — a quarter of the file.
 
+## v2.76 - GPU transcription, a warm-up that warms, less defending (2026-12-30)
+
+Version test 20261229-1733: v2.75 beat v2.74 (4.42 v 4.25, blind judge 26-17). Speed Tuner
+20261229-1814 is where the speed changes come from.
+
+- Start Sophia.bat: GPU transcription back on. 0.07s a turn against 1.34s on the CPU, same
+  0.6% word errors, model speed unchanged (75 tokens/s). debate_voice.py warms it at launch
+  and prints which one is in use; still falls back to the CPU.
+- prime_model(): adds a stand-in opponent turn when the conversation has none, and reports
+  HTTP errors. Suspected cause of the ~8s first replies: Ollama gave the tuner a 500 in the
+  first-reply test, and this code never checked. NOT PROVEN - look for a "prime warning", and
+  the first "reply wait" of a debate.
+- _is_ai_attack(): "you're just programmed" is answered once; from the second time it counts
+  as circling, even as a question. (g6 fell 4.00 -> 2.75 in v2.75.)
+- Once they have made a point three times: one sentence, then the demand. Extra rebuttal is
+  cut before speech (_CIRCLING_SENTENCES). A shrug counts as circling at once.
+- _overdue_note(): two replies running that ask for nothing -> stop lecturing, turn their own
+  image on them, ask. Not when the turn has reasoning in it or is personal.
+- sophia_handsfree.py: logs "reply wait", from their last word to her first sound.
+- Log fields: ai_attack, overdue_note, circling_cut.
+- Tools: Speed Tuner 1.1 (first-reply test survives a refused warm-up and reports it); hidden
+  debate hg4; version test now compares with v2.75; sophia_eval.py uses her real model.
+
+Not changed: turn notes stay system messages. Attaching them saves 0.3-0.5s, but debate
+scores were 3.66 and 3.55 against 3.83; needs a longer test.
+
+Tested by log replay and stand-ins. Previous version: debate_voice_v275_backup.py.
+
+## Speed Tuner + pause logging (tools, no version change) (2026-12-29)
+
+- New sophia_speed.py and "Run Speed Tuner.bat", about an hour, changes nothing. Times
+  options for each part of the hands-free wait and checks accuracy: transcription (CPU
+  variants vs the GPU server, word error rate on Kokoro-made speech), first-reply warm-ups,
+  turn-note styles (whole debates scored each way), voice threads and chunk length, pauses.
+  Report in speed_runs/<time>/.
+- Why retest the GPU server: it was disabled in v2.43 at a flat ~2.1s a chunk. The v2.49
+  localhost bug added ~2.06s to every request then, so its real time may be near 0.1s. Its
+  other fault (no vocabulary prompt) was fixed in v2.48.
+- sophia_handsfree.py: each turn logs longest_pause_ms, the longest pause the speaker made
+  and then carried on from. About 40 turns are needed to judge a shorter END_SILENCE_MS.
+- Idea to build if the numbers agree: start transcribing during the end-of-turn pause.
+
+Tested with stand-ins for Ollama, Whisper and Kokoro only.
+
+## v2.75 - demand evidence only when THEY circle (2026-12-29)
+
+From training run 20261228-2332 (138 rounds, 1 kept, final head-to-head 4.35 -> 4.28, blind
+judge 19-21: NOT installed) and its transcripts. Prompt edits didn't fix circling in any of
+the many tries, so this is code.
+
+- v2.74 bug: the demand line fired whenever SHE repeated herself. 39 times in 60 debates, at
+  least 8 at someone confused or correcting her. New _times_circled() compares THEIR turns by
+  content words. First repeat: a note. Second: a demand is guaranteed. Never when they are
+  asking, confused, correcting her, agreeing or conceding. Backstop (STUCK_AFTER_TURNS): she
+  has run out of new things to say after 3+ of their turns. Replayed over 970 logged turns:
+  the word match flags 19.
+- _PUSH_LINES are now bare demands; "I've answered that" / "going in circles" at most once a
+  debate; short repeated questions count as recycled ("Who designed the designer?" x4).
+- Billboard joke removed from the prompt: recited word for word in 6 of 6 runs. The
+  instruction to turn their own example on them stays, with no example.
+- "If you were an angel..." (_is_troll_hypothetical): "Low effort." is spoken by code. The
+  prompt rule alone was missed 5 times in 6. "If you were a believer..." is untouched.
+- Log fields: opponent_circled, troll.
+- Trainer v2.1: quoted text that differs only in line breaks now matches (18 of 138 edits
+  were lost to that). New --versus and "Run Version Test.bat". Cases c6, c7; checks for
+  brush-offs at confused people and for the canned joke. Launchers no longer open a report
+  that doesn't exist.
+
+Not changed: made-up facts on Galatians 1:19, the Shroud and Mara bar Serapion; slow first
+replies; her calculator-style analogies.
+
+Tested by log replay, a simulated stream and a fake Ollama/Claude. Previous version:
+debate_voice_v274_backup.py.
+
+## Trainer v2.0 - overnight training (tools, no Sophia version change) (2026-12-28)
+
+Jeff asked for a program that trains her overnight: run tests, make changes, judge them.
+sophia_trainer.py already did a one-hour version; v2.0 makes it fit for a whole night.
+It tunes her instructions and cards, not the model's weights. Live files never touched.
+
+- New: Run Overnight Training.bat (until 6:30 AM; --until HH:MM).
+- training_cases.py: 10 scripted DEBATES with live replies, most from the 2026-12-28
+  session (circling, quoted question, billboards, confusion, "you're just programmed").
+  Code checks: reworded repeats, reused analogies, no demand for evidence.
+- 13 HOLDOUT cases the reviser never sees, to catch edits that only fit the test.
+- Each edit: paired screen (old AND new re-answer the targets x3 - v1 compared against
+  the old bad score, so luck could win), then two full passes, then Claude as a blind
+  judge. The old 20-round and 12-reject stops are gone; stubborn cases are parked.
+- Ends with a fresh head-to-head, start vs best, which decides the verdict in REPORT.md.
+- Waits out Claude usage limits and Ollama dropouts, keeps Windows awake, saves
+  best/, the diff and REPORT.md after every round.
+- Edits that drop a rule in check_prompt_rules.py, or grow the prompt over 1,200 chars
+  in a night, are rejected before testing.
+- sophia_scorecard.py / sophia_sim.py: the v2.74 circles note no longer leaks from one
+  test case into the next.
+
+Tested with a fake Ollama and fake Claude only: a good edit was kept, 1 of ~120 placebo
+edits got through (the blind-judge margin was then raised), usage limit, Ollama outage
+and final report all behaved. Not yet run against the real model.
+Previous version: sophia_trainer_v1_backup.py.
+
+## v2.74 - stop circling, put the burden on them (2026-12-28)
+
+From the 22:51-23:04 debate on 2026-12-28 ("AI proves design", 24 replies, run on
+v2.72). She answered every push with the same sentences ("just as the existence of a
+calculator doesn't prove a mathematician exists") behind a new opener, and in the last
+eight minutes never asked for evidence or an argument. Jeff: rather than going in circles
+she should push back on the opponent for evidence or an argument.
+
+- _is_repeat_reply() compares whole replies, so it never fired. New _is_recycled()
+  compares sentence by sentence and drops a repeat BEFORE it is spoken.
+- If something was dropped and they hadn't asked her a question, she closes with a
+  demand for evidence or an argument (_PUSH_LINES, five, rotating), unless the reply
+  already makes one. The next turn carries _circles_note(): name the missing step,
+  demand it, three sentences at most.
+- If they asked a question: no demand. If a repeat was the only answer, she says it.
+- Off for moderator/verdict/steelman, and when they ask her to repeat or explain.
+  Mic-check lines may repeat.
+- SYSTEM_PROMPT, CLAIM: hand them the burden when they're circling and no term is
+  in dispute.
+- conversation and the log hold what was spoken. New log fields: recycled_dropped,
+  push_line, circles_note.
+
+Not changed: her calculator analogy was itself weak (a calculator does show someone
+designed it), and at 22:56 she had "absence of evidence" backwards.
+
+Unverified until a live session - tested by log replay and a simulated stream only.
+Previous version: debate_voice_v273_backup.py.
+
+## v2.73 - quoted questions, hidden echoes, spent analogies, their own example (2026-12-28)
+
+From the 2026-12-28 hands-free session (4 debates, 26 replies). debate_voice.py only.
+
+- Quoted questions: the opponent said "You said, what is your claim about God?" and
+  _direct_question() told her to answer it, so she did: "My claim is that God is the
+  eternal, uncreated creator". New _split_quoted_question() / _quoted_question_note():
+  her own question quoted back is not put to her; she checks what she asked and
+  concedes if she changed it. A real question in the same turn still wins. Replayed
+  over all 924 logged user turns: fires once, on that turn. The direct-question note
+  also now says never to state a theist claim as her own.
+- Echo guard: she read a 27-second turn back word for word. The first chunk was only
+  "No,", too short to check, and only the first chunk is checked. A short opener that
+  matches how one of their sentences starts now waits for the next chunk
+  (_hold_opener). Other openers are spoken at once.
+- Leaked </think>: unspoken text before it is dropped, the tag is never voiced.
+- Analogies: map/territory was in 7 of 30 lines. New _analogies_used() /
+  _analogy_note() list the ones already used, for the whole debate. Would have fired
+  on 139 of 924 logged turns. "circular" is now a tracked fallacy label (was only
+  "circular reasoning").
+- SYSTEM_PROMPT, HOW YOU SOUND: TURN THEIR OWN EXAMPLE ON THEM, with a billboard
+  example. Jeff liked the 22:47 billboard reply. check_prompt_rules.py: no rule lost.
+- Log fields: quoted_question, analogies_used, think_leak.
+
+Not changed: first reply of a debate over 8s in 2 of 4 debates (12 of 16 since
+2026-11-10); turn notes add roughly 1-2.5s of prompt re-read; transcription ~1.4s on CPU;
+a side switch by any other route is still not detected.
+
+Unverified until a live session - tested by log replay and a simulated stream only.
+Previous version: debate_voice_v272_backup.py.
+
+## v2.72 - historicity role holds; Paul dating card; greeting isn't an open question (2026-11-10)
+
+From the 2026-11-10 hands-free session (first live session on v2.71, 7 debates, 47 replies).
+
+- historicity_reference.py, YOUR ROLE: the skeptic role held in debate 1 ("I don't
+  agree") and broke in debate 5. The opponent opened "Jesus existed and resurrected";
+  she split the claims and said "I accept the minimal historical Jesus as a reasonable
+  inference" three times to fight the resurrection, then spent five turns defending
+  historicity once the opponent switched to doubting it. Three new bullets: the
+  "do you admit he existed?" answer is no, not established (with the concession
+  phrases named); bundled claims stay skeptical on both; a skeptical opponent gets
+  agreement plus factual correction, never a switch of sides.
+- New card knowledge/historicity/pauls-letters-dating.md: she said "Paul mentions
+  Gallio... external, non-Christian sources" three times. Gallio is in Acts 18, not
+  Paul. Card covers the seven undisputed letters, Gallio via Acts + the Delphi
+  inscription, Aretas (2 Cor 11:32), Gal 1:18/2:1 intervals, 1 Clement, and the
+  skeptic case (Acts' date, the crucifixion-date assumption, Marcion, P46, Detering).
+  Triggers include "attributed to Paul", "20 to 25 years", "forgeries", "Gallio" -
+  none of the existing cards fired on that opponent's wording. Self-test added.
+  Whisper pack: + Gallio, Aretas.
+- debate_voice.py, _her_open_question(): ignores an assistant line with no user turn
+  before it (the hands-free greeting). The open-question note fired on 5 of 7 first
+  replies; once she asked "What's your claim about God?" right after they'd given one.
+- sophia_scorecard.py: cases c26 (bundled claim, stay skeptic) and c27 (dating Paul
+  honestly).
+
+Not changed yet, from the same session: no "Your argument fails because..." opener,
+closing jab or "low effort" in 47 replies (v2.70 not landing on the abliterated
+model); first reply of each debate 8.6-9.4s in 5 of 7 debates (whole 7.2k-token
+prompt re-read - the start prime isn't holding); 9 of 47 replies over 60 words;
+"the church destroying texts is a modern myth" overstated.
+
+Unverified until a live session - prompt, card and one small code change.
+
 ## v2.71 - uncensored model (2026-10-17)
 
 Switched from qwen3.8:27b to qwen3.8-abliterated:27b (huihui-ai abliterated

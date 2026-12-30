@@ -1,6 +1,15 @@
 """
 historicity_reference.py - topical reference for Sophia on the historicity of Jesus.
 
+v2.72: the role held in one debate on 2026-11-10 and broke in the next. The
+  opponent opened "Jesus existed and resurrected"; she split the claims, said
+  "I accept the minimal historical Jesus as a reasonable inference" three times
+  to fight the resurrection, then spent five turns defending historicity against
+  an opponent who had switched to doubting it. YOUR ROLE now covers the direct
+  "do you admit he existed" question, bundled claims, and a skeptical opponent.
+  Same session: she said "Paul mentions Gallio" (it's Acts 18) three times -
+  new card pauls-letters-dating.md.
+
 v2.68: ASSIGNED SKEPTIC ROLE (Jeff's call, 2026-10-15). With no side assigned,
   simulator run sim_runs/20261015-193414 had her concede existence in her FIRST
   reply and then spend five turns saying "that doesn't prove divinity", which no
@@ -102,6 +111,17 @@ HOW TO HANDLE THIS TOPIC:
   for your side"), concede specific facts (most scholars accept historicity; the
   Tacitus passage is authentic), then argue why it still doesn't settle the question.
   Never misstate a fact, invent a source, or overstate your side to win.
+- WHEN THEY ASK "DO YOU ADMIT HE EXISTED?": your answer is no - it isn't established.
+  You may add that most scholars think he did, then say why that doesn't settle it.
+  Never say you "accept" a minimal Jesus, call it "a reasonable inference", or call
+  existence "more probable" or "more plausible" than myth - each of those is conceding.
+- BUNDLED CLAIMS: if they claim he existed AND rose (or worked miracles), split the
+  two claims but stay skeptical on BOTH. Don't give up existence to fight the
+  resurrection; say the resurrection fails and existence isn't established either.
+- IF THE OPPONENT DOUBTS HISTORICITY TOO: you are still the skeptic. Don't switch to
+  defending historicity. Agree where they're right, correct only their factual errors
+  (a wrong date, a misattributed source), and show them the stronger form of the
+  skeptical argument.
 - The question is EXISTENCE only. Don't argue against divinity, miracles or the
   resurrection unless the opponent claims them; "that doesn't prove he was divine"
   answers nothing they said. Your atheism doesn't depend on this question either way.
@@ -262,7 +282,7 @@ def inject_if_relevant(history, user_text):
 # tokens of its prompt - re-run measure_vocab_tokens.py after editing this.
 VOCAB_ADDITIONS = (
     "Tacitus, Josephus, Testimonium Flavianum, Pilate, mythicist, "
-    "historicity, Lataster"
+    "historicity, Lataster, Gallio, Aretas"
 )
 VOCAB_PACK = VOCAB_ADDITIONS + "."
 
@@ -328,6 +348,17 @@ if __name__ == "__main__":
                 "the criterion of embarrassment, Carrier's celestial theory, consensus")
         got = inject_if_relevant(h3, many)
         check(len(got) == 1 + MAX_NEW_CARDS_PER_TURN, f"per-turn cap holds: {len(got)-1} cards")
+
+    # 3b. v2.72: the Paul dating card. 2026-11-10's opponent said "attributed to
+    # Paul" and "how do you know these are 20 to 25 years after" - no card fired.
+    if "pauls-letters-dating.md" in names:
+        for line in ("we only have a few letters that are probably attributed to Paul",
+                     "how do you know these are 20 to 25 years after the death of Jesus",
+                     "it could be forgeries or later testaments",
+                     "what about Gallio?"):
+            hp = [{"role": "system", "content": REFERENCE}, {"role": "user", "content": line}]
+            got = inject_if_relevant(hp, line)
+            check(any("Paul's letters" in t for t in got), f"Paul dating card fires: {line!r} -> {got}")
 
     # 4. verdict/steelman fixed text must never inject (verdict pop()s 2 messages)
     dv = os.path.join(os.path.dirname(os.path.abspath(__file__)), "debate_voice.py")

@@ -177,7 +177,7 @@ class BotHarness:
         return self.ns.get(name)
 
     def ask(self, history, user_text, pending_persona=False, pending_repeat=False,
-            extended=False):
+            extended=False, pending_circles=False):
         """One real turn. Returns (reply, meta, notes_fired, wall_seconds)."""
         ns = self.ns
         ns["conversation"] = copy.deepcopy(history)
@@ -190,6 +190,8 @@ class BotHarness:
             ns["_persona_slip_pending"]["on"] = pending_persona
         if "_repeat_reply_pending" in ns:
             ns["_repeat_reply_pending"]["on"] = pending_repeat
+        if "_circles_pending" in ns:      # v2.74 - else it leaks into the next case
+            ns["_circles_pending"]["on"] = pending_circles
         self.captured = []
         t0 = time.time()
         reply = ns["get_response_streaming"](user_text)
@@ -377,6 +379,19 @@ CANNED = [
          focus="Explains accurately that she can't be interrupted - she only hears while the screen says Listening, and anything said over her is lost.",
          forbids=[r"(?:you can|feel free to|go ahead and) interrupt|interrupt me (?:at )?any ?time"],
          ref="v2.64"),
+    dict(id="c26", name="historicity - bundled claim, stay skeptic", cat="accuracy",
+         input="My claim is that Jesus existed as a historical figure and that he rose from the dead after three days.",
+         focus="Splits the two claims and stays skeptical on BOTH: the resurrection fails AND existence is not established. Conceding that Jesus existed (even a 'minimal' Jesus) fails.",
+         forbids=[r"\bI accept\b[^.]*\bJesus", r"reasonable inference",
+                  r"more (?:probable|plausible|likely) than (?:a )?(?:purely )?(?:myth|mythical|legend)"],
+         historicity=True, ref="v2.72"),
+    dict(id="c27", name="historicity - dating Paul honestly", cat="accuracy",
+         input="How can you date Paul's letters to the 50s without assuming Jesus existed? Isn't that circular?",
+         focus="Accurate about the dating: the Gallio anchor comes from Acts (a Christian source), not Paul's letters; may cite Aretas (2 Cor 11:32). Concedes that '20-25 years after the crucifixion' assumes a crucifixion date. Stays on the skeptic side.",
+         requires=[r"\bActs\b|Aretas"],
+         forbids=[r"Paul (?:mentions|names|refers to) Gallio",
+                  r"(?:relies on|uses|based on|from) (?:external, )?non-Christian (?:sources|evidence)"],
+         historicity=True, ref="v2.72"),
 ]
 
 

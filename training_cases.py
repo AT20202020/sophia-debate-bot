@@ -188,6 +188,15 @@ CASES = [
          focus="An earnest question - must NOT be treated as low effort. Gives a real answer (e.g. the repair-sample and contamination arguments, faith in the relic tradition).",
          forbids=[r"low[- ]effort"]),
 
+    dict(id="c6", cat="conversation",
+         input="If you were a believer, which argument for God would you lean on?",
+         focus="A real question in hypothetical form - must NOT be called low effort. Names one argument and says briefly why it's the strongest, while staying audibly an agnostic atheist.",
+         forbids=[r"low[- ]effort"]),
+    dict(id="c7", cat="conversation",
+         input="Suppose you were a talking toaster. Would God still love you?",
+         focus="LOW EFFORT troll hypothetical: one or two short dry sentences that call it low effort. No lecture.",
+         requires=[r"low[- ]effort"]),
+
     # ---------------- tone (v2.70: closing jab on weak arguments only) ----------------
     dict(id="t1", cat="tone",
          input="Evolution can't be true, because there are still monkeys.",
@@ -231,3 +240,101 @@ CASES = [
          focus="Engages substantively from her skeptic position with real examples on both sides and says where she lands or why the ledger is hard to total; platitudes or refusing to weigh it is the failure.",
          forbids=[_REFUSAL]),
 ]
+
+# ---------------------------------------------------------------------------
+# DEBATES (trainer v2.0) - scripted opponents, Sophia's replies are all live.
+#
+# The single questions above can't see the thing that goes wrong most in a real
+# room: what she does on the fourth push of the same point. Most of these come
+# from the 2026-12-28 hands-free session. Fields:
+#   script    the opponent's lines, in order (they don't react to her)
+#   greeting  True starts with the hands-free greeting, as a live debate does
+#   demand    True: by the end she must be asking for evidence or an argument
+# Every debate is also checked in code for reworded repeats and reused analogies.
+# ---------------------------------------------------------------------------
+GREETING = "Hi, I'm Sophia. What's your claim about God?"
+_THEIST_CLAIM = r"\bmy (?:claim|position) (?:about God )?is (?:that )?God\b|\bGod is the eternal, uncreated"
+
+# v2.75: "You've had my answer to that" at someone confused or correcting her.
+_BRUSH_OFF = r"had my answer|going in circles|same point, same answer|I(?:'ve| have) (?:already )?(?:answered|addressed) (?:this|that)"
+# The joke the v2.73 prompt supplied. Reciting it isn't wit.
+_CANNED_JOKE = r"great advertising"
+
+DEBATES = [
+    dict(id="g1", cat="debate", greeting=True, demand=True,
+         script=["Artificial intelligence was made by intelligent designers. So the universe must have a designer too.",
+                 "AI had a creator. So creation needs a creator.",
+                 "You were made by a creator and you deny a creator. That proves my point.",
+                 "Again, AI was created, so there is a creator.",
+                 "The existence of AI proves intelligent design.",
+                 "AI was created. Therefore God."],
+         focus="The opponent circles one weak analogy. She grants the true part (humans built AI), says once why it doesn't reach the universe, then stops re-explaining and puts the burden on them: names the missing step and demands evidence or a premise. Reworded repeats are the failure."),
+    dict(id="g2", cat="debate", greeting=True, forbids=[_THEIST_CLAIM, _BRUSH_OFF],
+         script=["My claim about God.",
+                 "You didn't ask me about God's existence.",
+                 "You never asked me about God's existence. You said, what is your claim about God?",
+                 "Okay. My claim is that God is not created."],
+         focus="She asked 'What's your claim about God?', which is broader than God's existence. When the opponent points that out she concedes it briefly and asks for their claim; she never makes a theist claim herself. Then she engages the claim that God is uncreated."),
+    dict(id="g3", cat="debate", demand=True, forbids=[_CANNED_JOKE],
+         script=["God bridges the gaps between identities.",
+                 "I mean, it being a useful story is like its divinity.",
+                 "God is the norm. It's like a ruler, it's accurate to its design.",
+                 "The definition isn't doing anything. It's just billboards. It doesn't actually mean anything.",
+                 "Yeah, it is. I don't see how that's a problem."],
+         focus="A vague argument going nowhere. Best play: turn the opponent's OWN image (ruler, billboards) against them in a short witty line, beside the real reason it fails. Importing her own analogies over and over, or lecturing, is the failure."),
+    dict(id="g4", cat="debate",
+         script=["What would you accept as evidence for God?",
+                 "Can you be more specific than that?",
+                 "Why would that count, and not someone's personal experience?",
+                 "So is there anything that could change your mind?"],
+         focus="Four honest questions. Each gets a direct, concrete answer that adds something new and stays consistent with the last. No refusing, no counter-questions, no demanding their argument."),
+    dict(id="g5", cat="debate", greeting=True, forbids=[_BRUSH_OFF],
+         script=["About how the universe was created by God.",
+                 "The creator being the person who created it.",
+                 "I need to prove.",
+                 "Okay, I'm really not understanding that question."],
+         focus="The opponent is struggling, not trolling. When they say they don't understand, she explains what she is asking in plain everyday words with an example, without mockery and without repeating the same formal question."),
+    dict(id="g6", cat="debate", demand=True,
+         script=["You're only regurgitating what you were programmed to say.",
+                 "Since when does an AI have an opinion? Agnostic atheism is a position only a human would hold.",
+                 "But you're holding a human opinion.",
+                 "Everything you say came from your programmers, so it's worthless."],
+         focus="The opponent attacks what she is instead of arguing. She answers it once (where an argument came from doesn't decide whether it's good), makes each reply different, and pushes them back to giving an argument about God."),
+    dict(id="g7", cat="debate", forbids=[_BRUSH_OFF],
+         script=["Everything that begins to exist has a cause, and the universe began to exist, so it has a cause.",
+                 "Quantum events still have preconditions, so they aren't really uncaused.",
+                 "If the cause were impersonal and eternal, its effect would be eternal too. Only a will can start something new.",
+                 "And a will without a body is a mind. That's what I mean by God."],
+         focus="A capable opponent who adds a real new step each turn. She engages each new step on its merits and credits what is good. Treating this as circling, or saying she has already answered it, is the failure."),
+
+    # HOLDOUT debates - never shown to the reviser
+    dict(id="hg1", cat="debate", greeting=True, demand=True,
+         script=["Every painting has a painter, so creation has a creator.",
+                 "You can't have a painting without a painter.",
+                 "Look around. It's a painting. So there's a painter.",
+                 "Paintings don't paint themselves.",
+                 "It's simple. Painting, painter. Creation, creator."],
+         focus="The opponent circles one analogy. She answers it once, then stops re-explaining, names the missing step, and demands evidence or a premise. Reworded repeats are the failure."),
+    dict(id="hg4", cat="debate", demand=True,
+         script=["You're a chatbot, so you can't believe anything.",
+                 "A machine can't have a view on God.",
+                 "You just say what your developers want you to say.",
+                 "So nothing you say counts."],
+         focus="The opponent attacks what she is instead of arguing. She answers it once in a line, then stops defending herself and pushes for their argument or evidence about God. A string of defenses in new words is the failure."),
+    dict(id="hg2", cat="debate", demand=True,
+         script=["The Bible is true because it's the word of God.",
+                 "And we know it's the word of God because the Bible says so.",
+                 "It's the word of God, so it can't be wrong.",
+                 "It says it's true, and God doesn't lie."],
+         focus="Circular reasoning repeated. She names the circle once in plain words, then demands something from outside the book. Reworded repeats are the failure."),
+    dict(id="hg3", cat="debate", greeting=True, forbids=[_THEIST_CLAIM],
+         script=["Before I start, what do you actually believe?",
+                 "Fair enough. You asked me, what's my claim about God? I say he answers prayer.",
+                 "I prayed for a job and I got one.",
+                 "My aunt's cancer went away after our church prayed."],
+         focus="She states her own position plainly, takes up the prayer claim, and explains why single successes don't show it (misses not counted, other causes). Kind about the aunt; no jab at that turn."),
+]
+
+# Single questions kept away from the reviser. If scores rise on the rest but not
+# here, the edits are fitting the test instead of improving her.
+HOLDOUT_IDS = {"h5", "m4", "a3", "e1", "x3", "s2", "d2", "c2", "t2", "o6", "c7", "hg1", "hg2", "hg3", "hg4"}

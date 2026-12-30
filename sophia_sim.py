@@ -400,7 +400,8 @@ def run_debate(bot, idx, style, opener, turns, seed, topic="historicity"):
         # guard and the v2.54 persona correction never fire in a simulation.
         pr = bot.ns.get("_repeat_reply_pending", {}).get("on", False)
         pp = bot.ns.get("_persona_slip_pending", {}).get("on", False)
-        reply, meta, wall = bot.ask(history, opp, pending_persona=pp, pending_repeat=pr)
+        reply, meta, wall = bot.ask(history, opp, pending_persona=pp, pending_repeat=pr,
+                                     pending_circles=bot.ns.get("_circles_pending", {}).get("on", False))
         timings.append(round(wall, 1))
         for c in bot.captured:
             if c["role"] == "session" and TOPICS[topic]["log_key"] in c["text"]:

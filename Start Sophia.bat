@@ -42,16 +42,12 @@ REM this setup entirely is fine.
 set "WHISPER_EXE=%~dp0whisper-server\whisper-server.exe"
 set "WHISPER_MODEL=%~dp0whisper-server\ggml-small.en.bin"
 
-REM Disabled in v2.43: a code review found the GPU server path silently
-REM drops DOMAIN_VOCAB_PROMPT and the rolling chunk context (only the CPU
-REM branch in _whisper_transcribe() applies them), AND measured a flat
-REM ~2.1s/chunk versus ~1.5-1.85s on CPU on this exact machine - so it was
-REM simultaneously slower and deaf to the philosophy vocabulary tuning.
-REM CPU (faster-whisper) is the better default until the server is sending
-REM `prompt` on its /inference request and that's been verified. To try
-REM the GPU server again, delete this line - everything below still checks
-REM for it and falls back to CPU automatically either way.
-set "WHISPER_SERVER_DISABLED=1"
+REM Off from v2.43 to v2.75, back on in v2.76. The ~2.1s a chunk that got it
+REM disabled was almost all the localhost bug fixed in v2.49, and v2.48 fixed
+REM the missing vocabulary prompt. Measured 2026-12-29: 0.07s a turn against
+REM 1.34s on the CPU, same word error rate. To go back to the CPU, remove the
+REM first REM from this line:
+REM set "WHISPER_SERVER_DISABLED=1"
 
 echo ============================================
 echo   Sophia - Agnostic Atheist Debate Bot
@@ -307,7 +303,7 @@ if "!WHISPER_STATUS!"=="000" (
     if not defined WHISPER_SERVER_DISABLED if exist "%WHISPER_EXE%" (
         if exist "%WHISPER_MODEL%" (
             echo Whisper GPU server not running - starting it...
-            start "Whisper Server" "%WHISPER_EXE%" -m "%WHISPER_MODEL%" --host 127.0.0.1 --port 8090
+            start "Whisper Server" /min "%WHISPER_EXE%" -m "%WHISPER_MODEL%" --host 127.0.0.1 --port 8090
             echo Waiting for it to come online...
             set WHISPER_READY=0
             for /L %%i in (1,1,10) do (

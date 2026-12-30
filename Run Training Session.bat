@@ -60,7 +60,7 @@ echo.
 
 echo.
 for /f "delims=" %%F in ('dir /b /ad /od "training_runs" 2^>NUL') do set "LATEST=%%F"
-if defined LATEST (
+if defined LATEST if exist "training_runs\!LATEST!\REPORT.md" (
     echo Opening training_runs\!LATEST!\REPORT.md - tell Claude the session finished.
     start "" notepad "training_runs\!LATEST!\REPORT.md"
 )

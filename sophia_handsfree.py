@@ -172,6 +172,7 @@ class HandsFree:
         pre = collections.deque(maxlen=PRE_ROLL_FRAMES)
         recording = False
         pending, pending_n, total_n, silence = [], 0, 0, 0
+        longest = 0                      # longest pause inside this turn, in frames (for sophia_speed.py)
         parts, chunk_times = [], []
 
         def transcribe_pending(final):
@@ -237,6 +238,7 @@ class HandsFree:
                     pending = list(pre)
                     pending_n = total_n = sum(len(x) for x in pending)
                     silence, parts, chunk_times = 0, [], []
+                    longest = 0
                     window.clear(); pre.clear()
                     self.phase = "hearing"
                 continue
@@ -244,11 +246,15 @@ class HandsFree:
             pending.append(f)
             pending_n += len(f)
             total_n += len(f)
+            if voiced:
+                longest = max(longest, silence)   # they paused this long, then went on
             silence = 0 if voiced else silence + 1
             if pending_n >= dv.CHUNK_SAMPLES and silence < END_FRAMES:
                 transcribe_pending(final=False)
             if silence >= END_FRAMES or total_n >= MAX_UTTERANCE_S * 16000:
                 self.processing = True   # deaf from here until she has answered
+                # v2.76: when they actually stopped talking, for "reply wait" in the log
+                ended_at = time.time() - silence * FRAME_MS / 1000
                 drop = min(max(0, silence - KEEP_TRAILING_FRAMES), len(pending))
                 if drop:
                     pending = pending[:-drop]
@@ -266,7 +272,9 @@ class HandsFree:
                     self.processing = False  # nothing for her to answer - back to listening
                     continue
                 self.utter_q.put((text, {
+                    "_ended_at": ended_at,
                     "audio_seconds": round(total_n / 16000, 1),
+                    "longest_pause_ms": longest * FRAME_MS,
                     "chunks": len(chunk_times),
                     "chunk_transcribe_s": chunk_times,
                     "chunk_texts": parts if len(parts) > 1 else None,
@@ -338,6 +346,7 @@ class HandsFree:
                 continue
 
             print(f"You: {text}")
+            ended_at = meta.pop("_ended_at", None)
             dv.log_event("user", text, hands_free=True, **meta)
             self.ui_q.put(("you", text))
 
@@ -350,6 +359,11 @@ class HandsFree:
             self.processing = False   # busy now keeps her deaf
             reply = dv.get_response_streaming(text, interrupt_event=self.interrupt)
             self._wait_for_turn_end()
+            first = dv.turn_timing["first_audio_time"]
+            if ended_at and first:
+                # v2.76: what the opponent feels - last word to her first sound.
+                print(f"[reply wait: {first - ended_at:.1f}s from their last word]")
+                dv.log_event("session", "reply wait", wait_s=round(first - ended_at, 2), hands_free=True)
 
             if self.interrupt.is_set():
                 self._hard_stop()
